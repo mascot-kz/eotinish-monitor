@@ -148,9 +148,3 @@ systemctl --user restart eotinish-monitor
 - `eotinish.env` содержит токен бота: держите его с правами `600`, владелец — пользователь, от которого работает сервис.
 - Токены eOtinish хранятся в томе (`/data/state.json`, права 600). Через них есть доступ к вашей учётной записи.
 - В уведомлениях есть ФИО заявителя и начало текста обращения, а они проходят через серверы Telegram. Чтобы их не было, задайте `SHOW_APPLICANT=0` и `SHOW_TEXT_CHARS=0`.
-
-## Тесты
-```bash
-python3 tests/mock_test.py monitor.py    # имитация eOtinish и Telegram, все команды
-python3 tests/unit_time.py monitor.py    # сводка, пороги сроков, вечернее напоминание
-```
