@@ -140,6 +140,38 @@ def days_left(iso):
     return (d - now_local().date()).days if d else None
 
 
+def weekdays_between(d1, d2):
+    """Число будних дней в интервале (d1, d2]."""
+    n, d = 0, d1
+    while d < d2:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            n += 1
+    return n
+
+
+def work_days_left(b):
+    """Рабочие дни до срока, как на сайте (deadlineDays), с поправкой на будни после последней проверки."""
+    wd = b.get("wdays")
+    if wd is None:
+        return None
+    try:
+        wd = int(wd)
+        at = date.fromisoformat(b.get("wdays_at") or now_local().date().isoformat())
+    except (TypeError, ValueError):
+        return None
+    return wd - weekdays_between(at, now_local().date())
+
+
+def urgency(b):
+    """Число для цвета и порогов: рабочие дни, если известны, иначе календарные."""
+    d = days_left(b.get("deadline"))
+    if d is not None and d <= 0:
+        return d
+    wd = work_days_left(b)
+    return wd if wd is not None else d
+
+
 def plural_days(n):
     n = abs(n)
     if n % 10 == 1 and n % 100 != 11:
@@ -347,6 +379,7 @@ def brief(x):
     return {"id": str(x.get("id")), "sid": x.get("sid") or x.get("id"),
             "reg": x.get("regNumber") or str(x.get("id")),
             "deadline": x.get("deadline"), "state": appeal_state(x),
+            "wdays": x.get("deadlineDays"), "wdays_at": now_local().date().isoformat(),
             "wstate": x.get("currentWorkingState") or "",
             "type": (a.get("type") or {}).get("nameRu") or ""}
 
@@ -376,13 +409,15 @@ def deadline_icon(d):
     return "🟢"
 
 
-def left_text(d):
+def left_text(d, wd=None):
     if d is None:
         return "срок не указан"
     if d < 0:
         return f"просрочено на {plural_days(d)}"
     if d == 0:
         return "срок <b>сегодня</b>"
+    if wd is not None:
+        return f"осталось <b>{max(wd, 0)} раб. дн.</b> ({d} календ.)"
     return f"осталось <b>{plural_days(d)}</b>"
 
 
@@ -390,12 +425,15 @@ def format_appeal(x):
     a = x.get("application") or {}
     cat = (a.get("issueCategory") or {}).get("nameRu")
     typ = (a.get("type") or {}).get("nameRu")
+    b = {"deadline": x.get("deadline"), "wdays": x.get("deadlineDays"),
+         "wdays_at": now_local().date().isoformat()}
     d = days_left(x.get("deadline"))
     lines = [f"🆕 <b>Новое обращение</b> {esc(x.get('regNumber') or x.get('id'))}"]
     if typ:
         lines.append(f"📄 {esc(typ)}")
     lines.append(f"📅 Поступило: {fmt_date(x.get('startDate'))}")
-    lines.append(f"{deadline_icon(d)} Срок: <b>{fmt_date(x.get('deadline'))}</b> — {left_text(d)}")
+    lines.append(f"{deadline_icon(urgency(b))} Срок: <b>{fmt_date(x.get('deadline'))}</b> — "
+                 f"{left_text(d, work_days_left(b))}")
     if SHOW_APPLICANT:
         lines.append(f"👤 {esc(applicant_name(a))}")
     if cat:
@@ -436,8 +474,8 @@ def open_list_text(title="📋 <b>Незакрытые обращения</b>"):
     for b in items:
         d = days_left(b["deadline"])
         st = f" · {esc(b['wstate'] or b['state'])}" if (b["wstate"] or b["state"]) else ""
-        lines.append(f"{deadline_icon(d)} {esc(b['reg'])} — до <b>{fmt_date(b['deadline'])}</b>, "
-                     f"{left_text(d)}{st} · {link(b['sid'])}")
+        lines.append(f"{deadline_icon(urgency(b))} {esc(b['reg'])} — до <b>{fmt_date(b['deadline'])}</b>, "
+                     f"{left_text(d, work_days_left(b))}{st} · {link(b['sid'])}")
     return "\n".join(lines) + stale_note()
 
 
@@ -451,7 +489,7 @@ def open_summary():
         return "Незакрытых: 0"
     b = items[0]
     d = days_left(b["deadline"])
-    near = f", ближайший срок {fmt_date(b['deadline'])}" + (f" ({left_text(d)})" if d is not None else "")
+    near = f", ближайший срок {fmt_date(b['deadline'])}" + (f" ({left_text(d, work_days_left(b))})" if d is not None else "")
     return f"Незакрытых: {len(items)}{near}"
 
 
@@ -468,10 +506,13 @@ def warn_bucket(d, thresholds):
 
 
 def warn_text(b, d):
+    wd = work_days_left(b)
     if d < 0:
         head = f"⛔ <b>Срок истёк</b> {plural_days(d)} назад"
     elif d == 0:
         head = "🔴 <b>Срок сегодня</b>"
+    elif wd is not None:
+        head = f"⏰ <b>До срока {max(wd, 0)} раб. дн.</b> ({d} календ.)"
     else:
         head = f"⏰ <b>До срока {plural_days(d)}</b>"
     return (f"{head} — {esc(b['reg'])}\n"
@@ -490,7 +531,7 @@ def run_deadline_warnings(force_hour_ok=False):
     msgs = []
     for b in items:
         d = days_left(b["deadline"])
-        key = warn_bucket(d, thresholds)
+        key = warn_bucket(urgency(b), thresholds)
         if key and key not in warned.get(b["id"], []):
             warned.setdefault(b["id"], []).append(key)
             msgs.append(warn_text(b, d))
@@ -586,7 +627,7 @@ def check(manual=False, reply_to=None):
         fresh = open_ids if first_run else {str(x.get("id")) for x in new}
         for b in open_now:
             if b["id"] in fresh:
-                key = warn_bucket(days_left(b["deadline"]), state["remind"])
+                key = warn_bucket(urgency(b), state["remind"])
                 if key:
                     state["warned"].setdefault(b["id"], [])
                     if key not in state["warned"][b["id"]]:
@@ -649,7 +690,7 @@ HELP = (
     "/open — незакрытые обращения и сроки\n"
     "/status — состояние мониторинга и сессии\n"
     "/interval N — проверять каждые N минут (1–180)\n"
-    "/remind 7 3 1 — за сколько дней предупреждать о сроке\n"
+    "/remind 7 3 1 — за сколько рабочих дней предупреждать о сроке\n"
     "/token … — передать сессию боту\n"
     "/howto — как передать сессию (закладка)\n"
     "/states — какие статусы встречаются (настройка)\n"
@@ -722,7 +763,7 @@ def status_text():
         f"Обращений в списке: {s['last_total'] if s['last_total'] is not None else '—'}",
         open_summary(),
         f"Новых с запуска: {s['new_total']}" + (f" (последнее {fmt_ts(s['last_new_at'])})" if s["last_new_at"] else ""),
-        f"Предупреждать о сроке за: {', '.join(map(str, s['remind'])) or '—'} дн., в день срока и при просрочке",
+        f"Предупреждать о сроке за: {', '.join(map(str, s['remind'])) or '—'} раб. дн., в день срока и при просрочке",
         f"Сводка: ежедневно в {DIGEST_HOUR}:00",
     ]
     if s["last_error"]:
@@ -816,7 +857,7 @@ def handle(msg):
         send(f"⏱ Интервал: каждые {n} мин.", chat_id)
     elif cmd == "/remind":
         if not arg:
-            send(f"Сейчас предупреждаю за {', '.join(map(str, state['remind'])) or '—'} дн., "
+            send(f"Сейчас предупреждаю за {', '.join(map(str, state['remind'])) or '—'} раб. дн., "
                  "а также в день срока и при просрочке.\nИзменить: /remind 7 3 1 · отключить пороги: /remind off",
                  chat_id)
             return
@@ -833,7 +874,7 @@ def handle(msg):
         with lock:
             state["remind"] = vals
             save_state()
-        send(f"🔔 Предупреждения: за {', '.join(map(str, vals)) or '—'} дн., в день срока и при просрочке.", chat_id)
+        send(f"🔔 Предупреждения: за {', '.join(map(str, vals)) or '—'} раб. дн., в день срока и при просрочке.", chat_id)
     elif cmd == "/closed":
         if not arg:
             send(states_text(), chat_id)
@@ -859,7 +900,7 @@ def bot_loop():
         {"command": "open", "description": "Незакрытые и сроки"},
         {"command": "status", "description": "Состояние мониторинга"},
         {"command": "interval", "description": "Интервал проверки, мин"},
-        {"command": "remind", "description": "За сколько дней предупреждать"},
+        {"command": "remind", "description": "За сколько раб. дней предупреждать"},
         {"command": "token", "description": "Передать сессию"},
         {"command": "howto", "description": "Как передать сессию (закладка)"},
         {"command": "states", "description": "Статусы в реестре"},
