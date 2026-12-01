@@ -1,0 +1,5 @@
+eotinish.env
+*.env
+!eotinish.env.example
+state.json
+__pycache__/

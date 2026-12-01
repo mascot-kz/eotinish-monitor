@@ -1,0 +1,14 @@
+[Unit]
+Description=eOtinish monitor (Telegram)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStartPre=-/usr/bin/podman rm -f eotinish-monitor
+ExecStart=/usr/bin/podman run --rm --name eotinish-monitor --env-file %h/eotinish-monitor/eotinish.env -v eotinish-data:/data localhost/eotinish-monitor:latest
+ExecStop=/usr/bin/podman stop -t 10 eotinish-monitor
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
