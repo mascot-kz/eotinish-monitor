@@ -8,6 +8,7 @@ Image=localhost/eotinish-monitor:latest
 ContainerName=eotinish-monitor
 EnvironmentFile=%h/eotinish-monitor/eotinish.env
 Volume=eotinish-data:/data
+LogDriver=none
 
 [Service]
 Restart=always
